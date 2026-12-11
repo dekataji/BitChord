@@ -208,6 +208,9 @@ internal fun DesktopSettingsScreen(
         sections.section(LISTEN_TOGETHER) {
             navigationRow(LISTEN_TOGETHER.title, "Create or join a room by code, nickname, party size, custom server, queue and host controls") { onOpenPage(LISTEN_TOGETHER) }
         }
+        sections.section(REMOTE_CONTROL) {
+            navigationRow(REMOTE_CONTROL.title, "Web player server, PIN, relay address and relay token") { onOpenPage(REMOTE_CONTROL) }
+        }
         sections.section(AUDIO_QUALITY) {
             toggle(
                 "Direct source stream",

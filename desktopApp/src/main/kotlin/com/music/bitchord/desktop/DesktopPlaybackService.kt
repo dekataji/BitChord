@@ -1,8 +1,11 @@
 package com.music.bitchord.desktop
 
 import androidx.compose.runtime.mutableStateOf
+import com.music.bitchord.data.model.PlaybackSourceType
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.playback.PlaybackPosition
+import com.music.bitchord.playback.QueueSource
+import com.music.bitchord.playback.QueueTimeline
 import java.awt.EventQueue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -314,6 +317,115 @@ internal class DesktopPlaybackService(
             val volume = value.toFloat().coerceIn(0f, 1f)
             persistence.saveString("volume", volume.toString())
             engine.setVolume(volume)
+        }
+    }
+
+    // ── web remote ───────────────────────────────────────────────────
+    // The remote server's hands on the queue. These run on the AWT
+    // event thread like every other transport gesture — the queue and
+    // the selected song are Compose state the UI reads — and report
+    // back synchronously, because an HTTP request is waiting on the
+    // answer. A gesture made before the saved queue is restored is
+    // deferred with the rest and still counts as accepted.
+
+    private fun <T> onUiThread(block: () -> T): T? {
+        if (EventQueue.isDispatchThread()) return block()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var result: T? = null
+        EventQueue.invokeLater {
+            result = runCatching(block).getOrNull()
+            latch.countDown()
+        }
+        latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+        return result
+    }
+
+    private fun remoteEdit(edit: () -> Boolean): Boolean = onUiThread {
+        if (DesktopListenTogether.state.value.controlsLocked) return@onUiThread false
+        if (deferUntilRestored { edit() }) return@onUiThread true
+        edit()
+    } ?: false
+
+    /** A song picked in the web player: the phone's one-off queue, played now. */
+    fun remotePlaySong(song: Song): Boolean = remoteEdit {
+        val source = QueueSource(
+            title = song.playbackSource ?: song.albumName ?: "Queue",
+            type = song.playbackSourceType ?: PlaybackSourceType.QUEUE,
+            id = song.playbackSourceId,
+        )
+        val songs = QueueTimeline.buildOneOffQueue(
+            liveQueue.value.songs, liveQueue.value.index, song, source,
+        )
+        liveQueue.value = DesktopQueue(songs, index = 0)
+        liveQueue.value.current?.let(::adopt)
+        partySync.onLocalIntent(song.videoId)
+        true
+    }
+
+    /** Queue by hand, into the listener's own section, as the app's own menus do. */
+    fun remoteEnqueue(song: Song, playNext: Boolean): Boolean = remoteEdit {
+        liveQueue.value = liveQueue.value.enqueue(song, playNext)
+        persistQueue()
+        partySync.onLocalIntent()
+        true
+    }
+
+    /**
+     * Put a song back at [index] — the web player's undo. When the song
+     * that used to follow it ([beforeVideoId]) is no longer there, the
+     * queue moved since the removal and the song is appended instead of
+     * landing mid-list at random.
+     */
+    fun remoteInsertAt(index: Int, song: Song, beforeVideoId: String): Boolean = remoteEdit {
+        val queue = liveQueue.value
+        var at = index.coerceIn(0, queue.songs.size)
+        if (beforeVideoId.isNotBlank() && at < queue.songs.size &&
+            queue.songs[at].videoId != beforeVideoId
+        ) {
+            at = queue.songs.size
+        }
+        liveQueue.value = queue.insert(at, song)
+        persistQueue()
+        partySync.onLocalIntent()
+        true
+    }
+
+    fun remotePlayIndex(index: Int): Boolean = remoteEdit {
+        if (index !in liveQueue.value.songs.indices) return@remoteEdit false
+        liveQueue.value = liveQueue.value.jumpTo(index)
+        liveQueue.value.current?.let(::adopt)
+        partySync.onLocalIntent()
+        true
+    }
+
+    /** Move one row; [fromId] names the song meant, refused on a mismatch. */
+    fun remoteMove(from: Int, to: Int, fromId: String): Boolean = remoteEdit {
+        val queue = liveQueue.value
+        when {
+            from !in queue.songs.indices || to !in queue.songs.indices -> false
+            fromId.isNotBlank() && queue.songs[from].videoId != fromId -> false
+            from == to -> true
+            else -> {
+                liveQueue.value = queue.move(from, to)
+                persistQueue()
+                partySync.onLocalIntent()
+                true
+            }
+        }
+    }
+
+    /** Remove one row, never the one playing; [videoId] names the song meant. */
+    fun remoteRemove(index: Int, videoId: String): Boolean = remoteEdit {
+        val queue = liveQueue.value
+        when {
+            index !in queue.songs.indices || index == queue.index -> false
+            videoId.isNotBlank() && queue.songs[index].videoId != videoId -> false
+            else -> {
+                liveQueue.value = queue.removeAt(index)
+                persistQueue()
+                partySync.onLocalIntent()
+                true
+            }
         }
     }
 

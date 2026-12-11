@@ -71,6 +71,9 @@ fun main() {
     )
     // Unlike the main Window, this service survives tray/PiP transitions.
     val playbackService = DesktopPlaybackService(preferences)
+    // The web remote, when left on: its server and relay channels ride
+    // the process, not the window, so tray/PiP keep answering browsers.
+    DesktopRemoteControl.init(playbackService)
     // Resolve System mode before Compose paints so the initial palette is correct.
     DesktopTheme.initialize()
     DesktopStartupDiagnostics.record(

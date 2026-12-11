@@ -1991,8 +1991,9 @@ internal fun BitChordDesktopApp(
                 }
             },
             onShuffleChanged = { enabled ->
-                shuffle = enabled
-                persistence.saveBoolean("shuffle", enabled)
+                // The full toggle, queue rearrangement included — a bare
+                // flag flip would leave the queue in its old order.
+                setShuffle(enabled)
             },
             onLoopStatusChanged = { status ->
                 repeatMode = when (status) {
@@ -4972,6 +4973,9 @@ internal fun BitChordDesktopApp(
                                             DesktopSettingsPage.AUDIO_OUTPUT -> DesktopAudioOutputPage(onBack = ::goBack)
                                             DesktopSettingsPage.LISTEN_TOGETHER -> DesktopListenTogetherDialog(
                                                 autoplayEnabled = autoplay,
+                                                onDismiss = ::goBack,
+                                            )
+                                            DesktopSettingsPage.REMOTE_CONTROL -> DesktopRemoteControlDialog(
                                                 onDismiss = ::goBack,
                                             )
                                             DesktopSettingsPage.LYRICS_SOURCES -> DesktopLyricsSourcesDialog(
