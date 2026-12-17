@@ -157,6 +157,10 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
+        // Starts the LAN web remote if its switch was left on; a no-op
+        // otherwise. After settings load, before anything can be asked to
+        // serve a page.
+        com.music.bitchord.remote.RemoteControl.init(this)
         // The durable scrobble queue: it has to be open before the first listen
         // can be accepted, and delivery starts from the flush below.
         ScrobbleRetry.install(this)
