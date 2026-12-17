@@ -2146,6 +2146,8 @@ object AppSettings {
     fun setRemoteRelayHost(value: String) {
         remoteRelayHost.value = value
         prefs.edit().putString(KEY_REMOTE_RELAY_HOST, value).apply()
+    }
+
     fun setDisableArtistVideo(value: Boolean) {
         disableArtistVideo.value = value
         prefs.edit().putBoolean(KEY_DISABLE_ARTIST_VIDEO, value).apply()

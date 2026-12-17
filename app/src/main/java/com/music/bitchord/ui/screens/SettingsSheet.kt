@@ -674,6 +674,7 @@ fun SettingsScreen(
                             showRelayHostDialog = true
                         },
                     )
+                }
                 // The other way to play with another device: your own PC, on
                 // the same network, as Spotify Connect does it.
                 val connectTitle = stringResource(R.string.connect_to_pc)
@@ -2458,6 +2459,12 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showRelayHostDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
     // Deleting also turns Automix and Karaoke off: left on, they would simply
     // download their models again.
     if (confirmDeleteAutomixModel) {
