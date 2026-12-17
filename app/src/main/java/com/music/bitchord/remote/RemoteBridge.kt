@@ -21,6 +21,7 @@ import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.playback.PlaybackService
 import com.music.bitchord.playback.QueueCoordinator
 import com.music.bitchord.playback.QueueCoordinator.asQueueEntry
+import com.music.bitchord.playback.moveQueueEntryToUser
 import com.music.bitchord.playback.playSongs
 import com.music.bitchord.playback.toMediaItem
 import com.music.bitchord.playback.toSong
@@ -255,6 +256,11 @@ object RemoteBridge {
     fun command(app: Context, body: JSONObject, user: String? = null): Boolean {
         val action = body.optString("action")
         if (action == "search") return false // search is its own route
+        // Two commands cannot run inside the main-thread block below:
+        // queueing a whole playlist first fetches its songs, and
+        // move-to-play-next awaits the service's queue-edit command.
+        if (action == "addBrowse") return addBrowse(body, user)
+        if (action == "moveNext") return moveNext(body)
         return onMain {
             val c = controller ?: return@onMain false
             when (action) {
@@ -315,6 +321,21 @@ object RemoteBridge {
                     queueManually(c, song, isNext = true)
                     noteQueued(song, user)
                     true
+                }
+                "addSongs" -> {
+                    // A whole list at once, in order, as one manual-queue
+                    // block: one insertion, not one per song (per-song
+                    // play-next inserts would reverse the list).
+                    val arr = body.optJSONArray("songs") ?: return@onMain false
+                    val songs = (0 until minOf(arr.length(), MAX_QUEUE_ALL_SONGS))
+                        .mapNotNull { songFromJson(arr.optJSONObject(it)) }
+                    if (songs.isEmpty()) {
+                        false
+                    } else {
+                        queueManually(c, songs, isNext = body.optBoolean("next", false))
+                        songs.forEach { noteQueued(it, user) }
+                        true
+                    }
                 }
                 "addSongAt" -> {
                     // The queue editor's undo: put a just-removed song back
@@ -640,14 +661,112 @@ object RemoteBridge {
      * end, as this used to, buried manual picks behind the whole
      * AutoPlay tail.
      */
-    private fun queueManually(c: MediaController, song: Song, isNext: Boolean) {
+    private fun queueManually(c: MediaController, song: Song, isNext: Boolean) =
+        queueManually(c, listOf(song), isNext)
+
+    /**
+     * The list form: the whole block lands at one insertion point, in
+     * order — a playlist queued song by song at play-next would come
+     * out reversed, and at queue-tail would scatter if AutoPlay or
+     * another browser inserted between the songs.
+     */
+    private fun queueManually(c: MediaController, songs: List<Song>, isNext: Boolean) {
+        if (songs.isEmpty()) return
         val timeline = (0 until c.mediaItemCount).map { c.getMediaItemAt(it).toSong() }
         val at = QueueCoordinator.findUserQueueInsertionIndex(
             timeline = timeline,
             currentIndex = c.currentMediaItemIndex,
             isNext = isNext,
         )
-        c.addMediaItem(at, song.asQueueEntry(QueueTier.USER_QUEUE).toMediaItem())
+        c.addMediaItems(
+            at,
+            songs.map { it.asQueueEntry(QueueTier.USER_QUEUE).toMediaItem() },
+        )
+    }
+
+    /**
+     * Queues a whole album or playlist (or an artist's top songs) from
+     * its card or page: fetch every song server-side — following the
+     * playlist continuation, so "whole" means whole, not the first
+     * page the browse view shows — then land them as one manual-queue
+     * block. Runs off the command's main-thread block because the
+     * fetch suspends; the queue edit hops back to main.
+     */
+    private fun addBrowse(body: JSONObject, user: String?): Boolean {
+        val browseId = body.optString("browseId").takeIf { it.isNotBlank() } ?: return false
+        val kind = body.optString("kind")
+        val isNext = body.optBoolean("next", false)
+        if (controller == null) return false
+        scope.launch {
+            val songs = fetchAllBrowseSongs(browseId, kind)
+            if (songs.isEmpty()) return@launch
+            onMain {
+                val c = controller ?: return@onMain
+                queueManually(c, songs, isNext)
+                songs.forEach { noteQueued(it, user) }
+            }
+        }
+        return true
+    }
+
+    /** Every song behind a browse card, continuation pages included. */
+    private suspend fun fetchAllBrowseSongs(browseId: String, kind: String): List<Song> {
+        if (resolveBrowseKind(browseId, kind) == "artist") {
+            return YtMusicRepository.artistPage(browseId)
+                .getOrNull()?.songs.orEmpty().take(MAX_QUEUE_ALL_SONGS)
+        }
+        val songs = mutableListOf<Song>()
+        var page = YtMusicRepository.browseSongs(browseId).getOrNull() ?: return emptyList()
+        songs.addAll(page.songs)
+        var pages = 1
+        while (page.continuation != null && songs.size < MAX_QUEUE_ALL_SONGS && pages < MAX_BROWSE_PAGES) {
+            page = YtMusicRepository.moreSongs(page.continuation!!).getOrNull() ?: break
+            songs.addAll(page.songs)
+            pages++
+        }
+        return songs.take(MAX_QUEUE_ALL_SONGS)
+    }
+
+    /**
+     * Moves a queued track to play next. The promotion to the manual
+     * queue goes through the service's own queue-edit command — the
+     * same door the app's queue swipe uses, bounded-context exclusion
+     * included — because a context or AutoPlay row merely moved to
+     * the head would keep its tier, and the next manual add would
+     * insert ahead of it. That command lands the song at the head or
+     * tail of the manual queue by the phone's swipe setting; this
+     * then puts it at the head regardless, re-found by entry id so a
+     * queue that shifted mid-command moves the right occurrence.
+     */
+    private fun moveNext(body: JSONObject): Boolean {
+        val index = body.optInt("index", -1)
+        val videoId = body.optString("videoId")
+        if (index < 0 || controller == null) return false
+        scope.launch {
+            val c = controller ?: return@launch
+            val song = onMain {
+                if (index !in 0 until c.mediaItemCount) return@onMain null
+                val found = c.getMediaItemAt(index).toSong()
+                if (videoId.isNotBlank() && found.videoId != videoId) null else found
+            } ?: return@launch
+            // False also when the song already sits where the service
+            // would put it; the head move below still applies.
+            c.moveQueueEntryToUser(index, song)
+            onMain {
+                val target = c.currentMediaItemIndex + 1
+                val from = (0 until c.mediaItemCount).firstOrNull { i ->
+                    val item = c.getMediaItemAt(i).toSong()
+                    item.videoId == song.videoId &&
+                        (song.queueEntryId == null || item.queueEntryId == song.queueEntryId)
+                } ?: return@onMain
+                // History rows move forward across the current track
+                // too; Media3 keeps the playing item current either way.
+                if (from != target && from != c.currentMediaItemIndex) {
+                    c.moveMediaItem(from, target)
+                }
+            }
+        }
+        return true
     }
 
     private fun songJson(song: Song, queuedBy: String? = null): JSONObject = JSONObject().apply {
@@ -691,4 +810,8 @@ object RemoteBridge {
     private const val MAX_SEARCH_RESULTS = 30
     private const val MAX_BROWSE_RESULTS = 15
     private const val MAX_BROWSE_SONGS = 200
+
+    /** Cap on one queue-all: a whole playlist, not an unbounded one. */
+    private const val MAX_QUEUE_ALL_SONGS = 500
+    private const val MAX_BROWSE_PAGES = 10
 }

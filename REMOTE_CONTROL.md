@@ -28,8 +28,12 @@ track. (Songs queued in the app itself carry no label; the media
 session has no per-item owner, so the labels live in the server and
 last while the server runs.)
 
-The queue is editable from the page: every row has **move up**,
-**move down** and **remove** controls, and removing a song raises a
+The queue is editable from the page: every row has **move to play
+next**, **move up**, **move down** and **remove** controls.
+Move to play next promotes the track into the manual queue (through
+the service's own queue-edit command, as the app's queue swipe does)
+and puts it at its head, so it plays after the current track and
+later manual adds queue behind it, not ahead of it. Removing a song raises a
 toast with **Undo** that puts it back at its old position, label
 included. Because several people can edit at once, move and remove
 name the song they mean, not just its position — if the queue has
@@ -56,7 +60,12 @@ toggle), the card groups shut behind a header that carries their
 count. Tapping an artist, album or playlist card opens its page —
 the artist's songs (with their albums and singles as further cards,
 their sections likewise collapsible), the album's tracklist, the
-playlist's songs — and **Back** returns to the results.
+playlist's songs — and **Back** returns to the results. Album and
+playlist cards also carry a **+** that queues the **whole** album or
+playlist without opening it, and an opened page has a **Queue all**
+button for the same; both ask first (add to queue, or play next).
+The server fetches every song, continuation pages included, and
+lands them as one manual-queue block in order, ahead of AutoPlay.
 
 The ♪-lines button in the transport row opens a **lyrics viewer**
 for the current track: the same lyrics the app finds (same sources,
@@ -173,7 +182,7 @@ having no Cloudflare or DNS in the path.
 | `GET /` | – | the player page |
 | `POST /api/unlock` `{pin, name}` | – | → `{token, name}`; send the token as `X-Remote-Token` afterwards (header only — tokens never travel in URLs). Each unlock mints its own session. Wrong PINs are throttled: 5 failures from one address within 10 minutes lock that address out for 10 minutes, 30 across all addresses lock everyone out for 5 (HTTP 429), and every failure is delayed |
 | `GET /api/state` | token | playing, position/duration, current track, queue (≤200 shown, each item carrying its queue `tier` — `USER_QUEUE`, `CONTEXT` or `AUTOPLAY` — and labelled `queuedBy` when a web user queued it; labels are tracked over the whole queue), shuffle/repeat, volume, `users` (names with songs in the queue), `you` (the caller's name) |
-| `POST /api/command` | token | `{action}`: `play` `pause` `toggle` `next` `prev` `seek{ms}` `playIndex{index}` `playSong{song}` `addSong{song}` `addSongNext{song}` `addSongAt{index, song, beforeVideoId?}` `move{from, to, fromId?}` `remove{index, videoId?}` `volume{level 0..1}` `shuffle` `repeat`. The optional ids name the song the page means; on a mismatch the edit is refused, and for `addSongAt` the song is appended instead of landing mid-list |
+| `POST /api/command` | token | `{action}`: `play` `pause` `toggle` `next` `prev` `seek{ms}` `playIndex{index}` `playSong{song}` `addSong{song}` `addSongNext{song}` `addSongs{songs, next?}` `addBrowse{browseId, kind?, next?}` (whole album/playlist into the manual queue) `addSongAt{index, song, beforeVideoId?}` `move{from, to, fromId?}` `moveNext{index, videoId?}` `remove{index, videoId?}` `volume{level 0..1}` `shuffle` `repeat`. The optional ids name the song the page means; on a mismatch the edit is refused, and for `addSongAt` the song is appended instead of landing mid-list |
 | `GET /api/search?q=` | token | YouTube Music search via `YtMusicRepository` → `{songs: [song], artists: [card], albums: [card], playlists: [card]}` |
 | `GET /api/browse?id=&kind=` | token | The page behind a card → `{kind, browseId, title?, subtitle?, songs: [song], sections: [{title, items: [card]}]}` (sections only on artist pages) |
 | `GET /api/lyrics` | token | Lyrics for the current track → `{found, videoId, synced?, source?, lines: [{at, text}]}`; `pending: true` while the track's duration is still unknown |

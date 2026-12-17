@@ -176,6 +176,11 @@
     flex: none; background: var(--panel); color: var(--text); border: 1px solid var(--border);
     border-radius: 8px; padding: 7px 10px; font-size: 13px; cursor: pointer;
   }
+  .browse-head .queue-all {
+    flex: none; margin-left: auto; background: var(--panel-2); color: var(--mint);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 10px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
   .browse-head .t { font-weight: 700; }
   .browse-head .a { color: var(--muted); font-size: 12.5px; }
   .lyrics-body { max-height: 48vh; overflow-y: auto; padding: 2px; position: relative; }
@@ -538,24 +543,47 @@ function render() {
       + (q.queuedBy ? ' · <span class="by">queued by ' + esc(q.queuedBy) + '</span>' : '') + '</span></span>'
       + (i === state.index && state.playing ? '<span class="eq"><span></span><span></span><span></span></span>' : '')
       + '<span class="dur">' + esc(q.durationText || '') + '</span>'
+      + '<button class="ctl" data-move-next="' + i + '" title="Move to play next"'
+      + (i === state.index || i === state.index + 1 ? ' disabled' : '') + '>⤒</button>'
       + '<button class="ctl" data-move-up="' + i + '" title="Move up"' + (i === 0 ? ' disabled' : '') + '>↑</button>'
       + '<button class="ctl" data-move-down="' + i + '" title="Move down"' + (i === state.queue.length - 1 ? ' disabled' : '') + '>↓</button>'
       + '<button class="ctl del" data-remove="' + i + '" title="Remove from queue">✕</button></div>';
     }).join('') || '<p class="muted small">The queue is empty.</p>';
     for (const el of document.querySelectorAll('[data-play-index]')) {
       el.addEventListener('click', (e) => {
-        if (e.target.closest('[data-move-up],[data-move-down],[data-remove]')) return;
+        if (e.target.closest('[data-move-next],[data-move-up],[data-move-down],[data-remove]')) return;
         const index = Number(el.dataset.playIndex);
         const q = state.queue[index];
         if (!q) return;
         if (index === state.index) { toast('Already playing'); return; }
         // Jumping the queue is playback too: confirm it like a search
         // pick, so a tap while scrolling cannot skip the room ahead.
-        confirmSong(q, [{
-          label: 'Play now', primary: true,
-          hint: 'Jumps the queue to this track',
-          run: () => command({ action: 'playIndex', index }),
-        }]);
+        confirmSong(q, [
+          {
+            label: 'Play now', primary: true,
+            hint: 'Jumps the queue to this track',
+            run: () => command({ action: 'playIndex', index }),
+          },
+          {
+            label: 'Move to play next',
+            hint: 'Head of the manual queue, before AutoPlay',
+            run: () => {
+              command({ action: 'moveNext', index, videoId: q.videoId });
+              toast('Will play next');
+            },
+          },
+        ]);
+      });
+    }
+    for (const el of document.querySelectorAll('[data-move-next]')) {
+      el.addEventListener('click', () => {
+        const index = Number(el.dataset.moveNext);
+        const q = state.queue[index];
+        if (!q) return;
+        // Name the song, not just its position, like move and remove:
+        // the server refuses if the queue shifted under the tap.
+        command({ action: 'moveNext', index, videoId: q.videoId });
+        toast('Will play next');
       });
     }
     for (const el of document.querySelectorAll('[data-move-up]')) {
@@ -631,11 +659,58 @@ function songRowHtml(r, i, scope) {
     + '<button class="add" data-add-result="' + scope + ':' + i + '" title="Add to queue">+</button></div>';
 }
 
+/** Which kind of page a card opens; mirrors the server's prefixes. */
+function cardKind(c) {
+  if (c.kind) return c.kind;
+  const id = c.browseId || '';
+  if (id.startsWith('UC')) return 'artist';
+  if (id.startsWith('MPREb') || id.startsWith('VLOLAK') || id.startsWith('OLAK')) return 'album';
+  return 'playlist';
+}
+
 function cardRowHtml(c, i) {
+  // Album and playlist cards carry a queue-all button: the whole
+  // thing into the manual queue without opening it first. Artist
+  // cards do not — there is no whole-artist queue to add.
+  const queueAll = cardKind(c) !== 'artist'
+    ? '<button class="add" data-queue-card="' + i + '" title="Add whole '
+      + cardKind(c) + ' to queue">+</button>'
+    : '';
   return '<div class="item compact" data-open-card="' + i + '">'
     + (c.thumbnailUrl ? '<img src="' + esc(c.thumbnailUrl) + '" alt="">' : '<img alt="">')
     + '<span class="main"><span class="t">' + esc(c.title) + '</span><span class="a">' + esc(c.subtitle || '') + '</span></span>'
+    + queueAll
     + '<span class="chev">›</span></div>';
+}
+
+/**
+ * Confirmation for queueing a whole album or playlist. The server
+ * fetches every song (continuation pages included) and lands them
+ * as one manual-queue block, in order, ahead of AutoPlay.
+ */
+function confirmQueueAll(card) {
+  const kind = cardKind(card);
+  confirmSong(
+    { title: card.title, artist: card.subtitle || '', thumbnailUrl: card.thumbnailUrl },
+    [
+      {
+        label: 'Add whole ' + kind + ' to queue', primary: true,
+        hint: 'Manual queue, in order, ahead of AutoPlay',
+        run: () => {
+          command({ action: 'addBrowse', browseId: card.browseId, kind, next: false });
+          toast('Queueing the whole ' + kind + '…');
+        },
+      },
+      {
+        label: 'Play whole ' + kind + ' next',
+        hint: 'Head of the manual queue, in order',
+        run: () => {
+          command({ action: 'addBrowse', browseId: card.browseId, kind, next: true });
+          toast('Queueing the whole ' + kind + '…');
+        },
+      },
+    ],
+  );
 }
 
 function songAt(ref) {
@@ -696,7 +771,16 @@ function wireResults(box) {
     });
   }
   for (const el of box.querySelectorAll('[data-open-card]')) {
-    el.addEventListener('click', () => openCard(Number(el.dataset.openCard)));
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-queue-card]')) return;
+      openCard(Number(el.dataset.openCard));
+    });
+  }
+  for (const el of box.querySelectorAll('[data-queue-card]')) {
+    el.addEventListener('click', () => {
+      const card = cardList[Number(el.dataset.queueCard)];
+      if (card) confirmQueueAll(card);
+    });
   }
 }
 
@@ -731,7 +815,10 @@ function renderBrowse() {
   cardList = [];
   let html = '<div class="browse-head"><button class="back" id="browseBack">← Back</button>'
     + '<span class="main"><span class="t">' + esc(p.title || 'Untitled') + '</span>'
-    + (p.subtitle ? '<br><span class="a">' + esc(p.subtitle) + '</span>' : '') + '</span></div>';
+    + (p.subtitle ? '<br><span class="a">' + esc(p.subtitle) + '</span>' : '') + '</span>'
+    + (p.songs && p.songs.length && p.browseId
+      ? '<button class="queue-all" id="queueAllBtn">+ Queue all</button>' : '')
+    + '</div>';
   if (p.songs && p.songs.length) {
     html += groupHtml('browse-songs', 'Songs', p.songs.map((r, i) => songRowHtml(r, i, 'b')));
   }
@@ -749,6 +836,13 @@ function renderBrowse() {
   }
   box.innerHTML = html;
   $('browseBack').addEventListener('click', () => { browseStack.pop(); renderResults(); });
+  const queueAllBtn = $('queueAllBtn');
+  if (queueAllBtn) {
+    queueAllBtn.addEventListener('click', () => confirmQueueAll({
+      browseId: p.browseId, kind: p.kind || '', title: p.title || 'Untitled',
+      subtitle: p.subtitle || '', thumbnailUrl: p.thumbnailUrl || '',
+    }));
+  }
   wireResults(box);
 }
 
@@ -761,6 +855,7 @@ async function openCard(i) {
     const data = await res.json();
     if (!data.title) data.title = c.title;
     if (!data.subtitle && c.subtitle) data.subtitle = c.subtitle;
+    if (!data.thumbnailUrl && c.thumbnailUrl) data.thumbnailUrl = c.thumbnailUrl;
     // A browse page lands on its songs; its card sections start shut.
     shutGroups.delete('browse-songs');
     for (const sec of data.sections || []) shutGroups.add('bsec:' + sec.title);
