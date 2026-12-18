@@ -120,6 +120,31 @@ object RemoteRelay {
         return Address(host, port ?: if (useTls) DEFAULT_PORT else DIRECT_DEFAULT_PORT, useTls)
     }
 
+    /**
+     * The names a relay certificate may be checked against: its DNS
+     * subject-alt-names, plus the CN as a fallback for certificates
+     * without SANs. In [java.security.cert.X509Certificate]'s SAN
+     * lists each entry is `[type, value]` with GeneralName types —
+     * dNSName is 2, iPAddress is 7. Filtering on 7 (as this once
+     * did) discards every DNS name and leaves only the CN, which
+     * for the tunnel certificate is the bare domain, not the relay
+     * hostname: every channel aborted after TLS, before its
+     * handshake, and the relay logged nothing at all.
+     */
+    internal fun certCandidates(sans: Collection<List<*>>, cn: String?): List<String> =
+        sans.filter { it.size >= 2 && it[0] == 2 }.map { it[1].toString() } +
+            listOfNotNull(cn)
+
+    /** Exact match, or `*.example.com` covering one label. */
+    internal fun certNameMatches(pattern: String, host: String): Boolean {
+        if (pattern.equals(host, ignoreCase = true)) return true
+        if (!pattern.startsWith("*.")) return false
+        val suffix = pattern.substring(1) // ".example.com"
+        if (!host.endsWith(suffix, ignoreCase = true)) return false
+        val label = host.dropLast(suffix.length)
+        return label.isNotEmpty() && '.' !in label
+    }
+
     /** One decoded mux message: whose it is, what it is, its bytes. */
     class MuxMessage(val id: Int, val type: Int, val payload: ByteArray)
 
@@ -577,22 +602,10 @@ object RemoteRelay {
             val cert = tls.session.peerCertificates.firstOrNull() as? X509Certificate
                 ?: throw IOException("relay presented no certificate")
             val names = runCatching { cert.subjectAlternativeNames?.toList() }.getOrNull().orEmpty()
-            val dnsNames = names.filter { it.size >= 2 && it[0] == 7 }.map { it[1].toString() }
             val cn = Regex("CN=([^,]+)").find(cert.subjectX500Principal.name)?.groupValues?.get(1)
-            val candidates = dnsNames + listOfNotNull(cn)
-            if (candidates.none { nameMatches(it, relayHost) }) {
+            if (certCandidates(names, cn).none { certNameMatches(it, relayHost) }) {
                 throw IOException("relay certificate is not for $relayHost")
             }
-        }
-
-        /** Exact match, or `*.example.com` covering one label. */
-        private fun nameMatches(pattern: String, host: String): Boolean {
-            if (pattern.equals(host, ignoreCase = true)) return true
-            if (!pattern.startsWith("*.")) return false
-            val suffix = pattern.substring(1) // ".example.com"
-            if (!host.endsWith(suffix, ignoreCase = true)) return false
-            val label = host.dropLast(suffix.length)
-            return label.isNotEmpty() && '.' !in label
         }
 
         private companion object {

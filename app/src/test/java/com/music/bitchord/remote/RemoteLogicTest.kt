@@ -285,4 +285,34 @@ class RemoteLogicTest {
         assertNull(RemoteRelay.muxDecode(ByteArray(0)))
         assertNull(RemoteRelay.muxDecode(ByteArray(4)))
     }
+
+    // ── relay certificate names ──────────────────────────────────────
+
+    @Test
+    fun certCandidatesKeepDnsSansAndDropIpSans() {
+        // GeneralName types: dNSName is 2, iPAddress is 7. The tunnel
+        // certificate's CN is the bare domain, so discarding the DNS
+        // SANs leaves nothing that matches the relay hostname and
+        // every channel dies silently after TLS.
+        val sans = listOf(
+            listOf(2, "*.gaspol.men"),
+            listOf(2, "gaspol.men"),
+            listOf(7, "192.0.2.1"),
+        )
+        val candidates = RemoteRelay.certCandidates(sans, cn = "gaspol.men")
+        assertEquals(listOf("*.gaspol.men", "gaspol.men", "gaspol.men"), candidates)
+        assertEquals(
+            true,
+            candidates.any { RemoteRelay.certNameMatches(it, "remote.gaspol.men") },
+        )
+    }
+
+    @Test
+    fun certNameMatchesExactAndSingleLabelWildcardOnly() {
+        assertEquals(true, RemoteRelay.certNameMatches("remote.gaspol.men", "remote.gaspol.men"))
+        assertEquals(true, RemoteRelay.certNameMatches("*.gaspol.men", "remote.gaspol.men"))
+        assertEquals(false, RemoteRelay.certNameMatches("gaspol.men", "remote.gaspol.men"))
+        assertEquals(false, RemoteRelay.certNameMatches("*.gaspol.men", "a.b.gaspol.men"))
+        assertEquals(false, RemoteRelay.certNameMatches("*.gaspol.men", "gaspol.men"))
+    }
 }
